@@ -141,6 +141,20 @@ last value it wrote itself.
 - DisplayPort and USB-C work best. With some GPUs and drivers DDC/CI over HDMI is unreliable.
 - The monitor briefly stops answering every few seconds; the app retries, so a slow first read is normal.
 
+## "The monitor does not answer (is it showing another input?)"
+
+While the monitor shows another input (a console, a second computer) or sleeps, it does not answer this computer. The
+app greys out its pages, checks again every few seconds (at most every 30) and connects by itself when the monitor is
+back; the refresh button and opening the window check at once. It also means that the app can switch the monitor *away*
+to another input but may not be able to switch it back: use the monitor's button for that. If the banner stays although
+the monitor shows this computer, check that DDC/CI is on in the OSD and that no other DDC program is running.
+
+## Does the app switch HDR of the system?
+
+Only when you change HDR in the app: then it also turns HDR of that screen on or off in Windows (or KDE Plasma). What
+the monitor reports by itself is shown, and the system stays as it is. On Windows, HDR of the screen can also be
+switched alone on the *Overview* page.
+
 ## Does it work on X11, GNOME or other desktops?
 
 Monitor control works on any desktop. Changing the display mode is supported on KDE Plasma and COSMIC (Wayland);
@@ -198,9 +212,9 @@ A monitor has its physical power button and a factory reset in the OSD. Button l
 undone with `CA = 2`; `D6 = 5` keeps the monitor off until a button is pressed. Titan Control does not send any of
 these on its own. Keep a note (or photo) of your OSD settings before you try new settings.
 
-### "Monitor not found" on Windows
+### No monitor is listed on Windows
 
-The app only talks to monitors whose EDID name contains `P275MV`. Check that the monitor shows up in the Windows display
+The app opens and waits until a monitor is connected. It only talks to monitors whose EDID name contains `P275MV`. Check that the monitor shows up in the Windows display
 settings, that DDC/CI is enabled in its OSD, that no other DDC program is running, and that the cable is a full DisplayPort
 or HDMI cable (some adapters and KVM switches do not pass DDC/CI). The log lists every display it found
 (`[WIN] \.\DISPLAYn EDID: …`).

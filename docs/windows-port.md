@@ -45,6 +45,17 @@ differs. On Linux a single session is started by the old code path, so its behav
   switch); they were removed in 1.1.0 (`WRITE_LEVELS_ENABLED` in `src/monitor.rs` switches the code back on).
 - **Hotplug.** A hidden window receives `WM_DISPLAYCHANGE`, `WM_DEVICECHANGE` and resume messages (plus a periodic
   scan); a monitor that appears or comes back gets a new session, one that disappears leaves the list.
+- **A monitor that does not answer.** With another input shown, or in sleep, every request fails (some drivers report a
+  "successful" reply of zeros instead; it counts as a missing reply, because no register answers `0000/0000`). After 60
+  requests in a row without a reply (at least 6 s, the regular outages last about 1 s) the session reports `Silent`,
+  drops writes, and only sends a few plain version reads after 3, 5, 10, 20 and then every 30 s until two replies in a
+  row arrive. Then it connects as at the start.
+- **No profile table over Dxva2.** Entering the table stream (`GET 99 → GET 22 → GET <profile>`) switches the monitor to
+  Standard Default (`22 = 1`), as the original project found; a log of version 1.1.0 is consistent with it (`22` went from 2 to 1 by itself). On Windows
+  the settings of every profile are therefore read one by one. The User 1-3 RGB gains, which only the table has, are
+  shown as last set in the app.
+- **System HDR** is switched only for the user's own choice. Windows 11 24H2 has separate calls for HDR and wide color
+  (`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`, `DISPLAYCONFIG_SET_HDR_STATE`); older versions use the old ones.
 - **DPI.** GTK 4 on Windows is DPI aware (sharp text) but scales only fonts, not widgets. The window therefore opens
   larger on a scaled screen and the font defaults to 11 pt (*Preferences → Interface size*).
   `TITAN_BITMAP_SCALING=1` lets Windows scale the whole window instead (soft text, exact proportions).
@@ -58,15 +69,15 @@ differs. On Linux a single session is started by the old code path, so its behav
 Reads, `GET 99` reads, firmware code; switching between the monitors; writes of level 1, 2 and 3 settings (brightness,
 contrast, Low Blue Light, gamma, Night Vision, Local Dimming, DyDs, color temperature, saturation, LED brightness, FPS
 counter, stopwatch, crosshair, volume) with read-back, and that a write to one monitor never reaches the other; unplug
-and replug of a cable; change of the picture mode in the monitor shown in the window.
+and replug of a cable; change of the picture mode in the monitor shown in the window. Version 1.1.1: start with both
+monitors, all settings and the active profile (reads only).
 
 ## Not verified
 
-- **Linux:** the Linux-only code (`cfg(unix)`: raw I²C, EDID over I²C, DRM scan) was moved and adapted but could not be
-  compiled during the port. Please build and test it before relying on it.
-- **Profile table over Dxva2.** Both test monitors only reported *Default* profiles (odd codes), where settings are read
-  one by one, so reading the Custom profile table through Dxva2 has not been exercised on hardware (the protocol layer
-  and its retries are tested against a simulated monitor).
+- **Linux:** the Linux-only code (`cfg(unix)`: raw I²C, EDID over I²C, DRM scan) was moved and adapted; it compiles
+  (`cargo check --target x86_64-unknown-linux-gnu`) but has not been run. Please test it before relying on it.
+- **Version 1.1.1 on the monitors:** switching the input, a monitor that shows another input, HDR switched together with
+  Windows, and a *Custom* profile that stays selected (tested with the simulated monitor only).
 - Changing resolution, refresh rate and HDR from the window; autostart after a reboot; the tray menu; the installer and
   the CI workflow (they could not be run where the port was written).
 - **AI Dual Mode** (UHD 160 Hz ⇄ FHD 320 Hz) has no DDC code: scans of every register with the mode off and on found
@@ -78,4 +89,4 @@ and replug of a cable; change of the picture mode in the monitor shown in the wi
 monitor (busy, garbage, lost writes, a second of outage), isolation of two monitors, identity, cache migration, write
 levels and the dangerous-write list, hotplug window, autostart, single instance. Debug builds also have
 `TITAN_FAKE_MONITORS=2` (two simulated monitors in the real window) with `TITAN_FAKE_SELFTEST=1` (the window checks
-itself and quits). `tools/ddc_probe` is a stand-alone read-only probe for a new setup.
+itself and quits; add `TITAN_FAKE_SILENT=1` for a start with monitors that do not answer). `tools/ddc_probe` is a stand-alone read-only probe for a new setup.

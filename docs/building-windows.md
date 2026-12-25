@@ -66,7 +66,7 @@ Development aids (debug builds only): `TITAN_FAKE_MONITORS=2` shows two simulate
 and with `TITAN_FAKE_SELFTEST=1` the window checks switching, writes and "identify" and quits (`[SELFTEST]` in
 the log). Hardware tests (`#[ignore]`, they read from a real monitor) take the target from `TITAN_DDC_TARGET`:
 `\.\DISPLAY6` on Windows, `/dev/i2c-14` on Linux (`TITAN_I2C` still works on Linux), for example
-`TITAN_DDC_TARGET=\.\DISPLAY6 cargo test reads_all_settings -- --ignored --nocapture`.
+`TITAN_DDC_TARGET=\.\DISPLAY1 cargo test reads_all_settings -- --ignored --nocapture`.
 
 ## 5. Where things are
 

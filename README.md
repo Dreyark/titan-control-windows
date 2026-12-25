@@ -60,8 +60,8 @@ Built with Rust, GTK 4 and libadwaita. It is not affiliated with Titan Army.
 - **Desktop integration:**
   - The resolution, refresh rate and scaling of the monitor's output can be changed (KDE Plasma and COSMIC on
     Wayland).
-  - System HDR follows the monitor's HDR setting: turning HDR on in the app also turns it on in the system, and the
-    other way round when it is turned off (KDE Plasma).
+  - Turning HDR on or off in the app does the same in the system (Windows, KDE Plasma). HDR that the monitor reports by
+    itself, for example at the start, never changes the system.
   - The overview shows the monitor with your wallpaper (KDE Plasma).
 - **Tray menu:** up to 5 favorite picture modes (star next to the mode) and 5 favorite settings. Hold Ctrl (or the
   key chosen in Preferences) to show the stars next to the settings.
@@ -187,6 +187,7 @@ Start **Titan Control** from the application menu (or run `titan_control`).
 - The refresh button in the header reads everything from the monitor again: info, display mode, wallpaper and all
   settings.
 - Settings that the monitor does not allow at the moment (see the [FAQ](FAQ.md)) are greyed out.
+- While the monitor shows another input it does not answer: a banner says so and the app connects again by itself.
 - _Monitor → Information → Installed firmware package_: choose the package your monitor runs; it changes what the
   app allows.
 - Preferences (menu ⋮): language, theme, tray icon style, autostart, start minimized, favorites key.
@@ -217,6 +218,9 @@ cargo test                       # unit tests
 TITAN_I2C=/dev/i2c-14 cargo test profile_table -- --ignored --nocapture   # hardware test: profile table reads
 cargo clippy --all-targets
 ```
+
+`TITAN_FAKE_MONITORS=2 cargo run` (debug builds) shows two simulated monitors; with `TITAN_FAKE_SILENT=1` they do not
+answer for the first seconds.
 
 UI check without a monitor (does not touch the bus or a running instance):
 
