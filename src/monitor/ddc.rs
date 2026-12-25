@@ -171,6 +171,8 @@ pub(super) fn route(key: u8) -> Route {
             VCP_DPMS,
             VCP_PIP_SWAP,
             VCP_PIP_RESET,
+            // The monitor stops answering DDC once it shows another input, so the switch cannot be read back.
+            VCP_INPUT_SELECT,
         ]
         .contains(&key);
     Route { code: key, access, verify }

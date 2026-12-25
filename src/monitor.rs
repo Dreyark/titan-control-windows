@@ -166,7 +166,7 @@ pub const VCP_PIP_SIZE: u8 = 0x54;
 pub const VCP_PIP_SWAP: u8 = 0x55;
 /// Reset PIP settings: 1 = reset.
 pub const VCP_PIP_RESET: u8 = 0x56;
-/// Input selection: 0 auto, 1/2 DP, 3 USB-C, 5 HDMI-1, 6 HDMI-2 (low byte of `ff05/69xx`).
+/// Input selection: 0 auto, 1 DP, 3 USB-C (DP-2), 4 HDMI-1, 5 HDMI-2 (low byte of `ff05/69xx`).
 pub const VCP_INPUT_SELECT: u8 = 0x57;
 /// USB hub follows: 0 USB-C, 1 USB-B.
 pub const VCP_USB_HUB_SOURCE: u8 = 0x5F;
@@ -396,8 +396,8 @@ pub mod values {
     pub const PIP_SIZE: [u16; 3] = [0, 1, 2];
     /// Audio source (0x52): auto, USB-C, HDMI-1, HDMI-2 (only connected inputs are accepted).
     pub const AUDIO_SOURCE: [u16; 4] = [0, 3, 4, 5];
-    /// Input selection (0x57): auto, DP, DP, USB-C, HDMI-1, HDMI-2.
-    pub const INPUT_SELECT: [u16; 6] = [0, 1, 2, 3, 5, 6];
+    /// Input selection (0x57): auto, DP, USB-C, HDMI-1, HDMI-2 (the order of the list in the window).
+    pub const INPUT_SELECT: [u16; 5] = [0, 1, 3, 4, 5];
     /// USB hub follows (0x5F): USB-C, USB-B.
     pub const USB_HUB_SOURCE: [u16; 2] = [0, 1];
 
@@ -1631,7 +1631,7 @@ pub(crate) mod tests {
     #[test]
     fn actions_are_not_verified() {
         for key in [VCP_RESET_FACTORY, VCP_RESET_BC, VCP_RESET_COLOR, VCP_VENDOR_FACTORY_RESET, VCP_DPMS,
-            VCP_PIP_SWAP, VCP_PIP_RESET, VCP_NEW_CONTROL_VALUE]
+            VCP_PIP_SWAP, VCP_PIP_RESET, VCP_NEW_CONTROL_VALUE, VCP_INPUT_SELECT]
         {
             assert!(!route(key).verify, "0x{key:02X}");
         }
@@ -1645,6 +1645,14 @@ pub(crate) mod tests {
         assert!(check_write(0xF0, 1).is_err());
         assert!(check_write(VCP_MODE, 1).is_ok());
         assert!(check_write(VCP_DPMS, values::POWER_OFF).is_ok());
+    }
+
+    #[test]
+    fn sources_have_the_same_numbers_everywhere() {
+        // The monitor reports 5 as the highest source (`ff05/69xx`): HDMI-1 is 4 and HDMI-2 is 5, as in PIP and audio.
+        assert_eq!(values::INPUT_SELECT, [0, 1, 3, 4, 5]);
+        assert_eq!(values::INPUT_SELECT[2..], values::PIP_SOURCE[1..]);
+        assert_eq!(values::INPUT_SELECT[2..], values::AUDIO_SOURCE[1..]);
     }
 
     #[test]
