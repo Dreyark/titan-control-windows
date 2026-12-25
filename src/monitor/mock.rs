@@ -39,6 +39,8 @@ pub struct MockMonitor {
     pub garbage_every_nth_get: Option<u32>,
     /// The monitor shows another input: it answers nothing and ignores writes.
     pub silent: bool,
+    /// So many reads of the profile answer with the plain register (`ffff/0001`), although `GET 99` was answered.
+    pub plain_mode_replies: u32,
     /// Entering the table stream switches the monitor to profile 1, as seen with Dxva2.
     pub table_read_resets_profile: bool,
 }
@@ -70,6 +72,7 @@ impl MockMonitor {
             busy_every_nth_get: None,
             garbage_every_nth_get: None,
             silent: false,
+            plain_mode_replies: 0,
             table_read_resets_profile: false,
         }
     }
@@ -113,6 +116,11 @@ impl MockMonitor {
         }
         if self.armed {
             self.armed = false;
+            if code == VCP_MODE && self.plain_mode_replies > 0 {
+                self.plain_mode_replies -= 1;
+                self.stream = Stream::Idle;
+                return Ok(VcpReply { maximum: 0xFFFF, current: 1 });
+            }
             if code == VCP_MODE {
                 self.stream = Stream::WaitProfile(self.profile);
                 return Ok(VcpReply { maximum: 0x0026, current: self.profile as u16 });
@@ -285,6 +293,16 @@ fn a_custom_profile_is_kept_when_the_table_is_not_read() {
     ddc.set_table_reads(true);
     let _ = ddc.read_active_profile(1);
     assert_eq!(state.lock().unwrap().profile, 1);
+}
+
+#[test]
+fn the_plain_register_is_not_taken_for_the_profile() {
+    let (state, mut ddc) = mock(2);
+    ddc.set_table_reads(false);
+    state.lock().unwrap().plain_mode_replies = 1;
+    assert_eq!(ddc.get_vcp(VCP_MODE).unwrap(), 2);
+    state.lock().unwrap().plain_mode_replies = 2;
+    assert!(matches!(ddc.read_active_profile(TABLE_CONFIRMATIONS), Ok(ActiveProfile::OneByOne(2))));
 }
 
 #[test]

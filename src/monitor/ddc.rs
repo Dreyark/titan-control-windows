@@ -499,6 +499,11 @@ impl MsiDdc {
         if route.code == VCP_MODE {
             // GET 99 -> GET 22 -> GET 00..1E would read a profile table: close the sequence.
             let _ = self.get_vcp_frame(VCP_VERSION);
+            // Now and then the monitor loses the GET 99 although it answered it, and replies with the plain register
+            // (`ffff/0001`), which would look like profile 1.
+            if reply.maximum != MODE_MAXIMUM {
+                return Err(FrameError::Garbage);
+            }
         }
         Ok(reply)
     }
@@ -655,7 +660,7 @@ impl MsiDdc {
         let mode = self
             .get_vcp_frame(VCP_MODE)
             .map_err(|error| format!("GET 0x22: {}", error.describe()))?;
-        if mode.maximum != 0x0026 {
+        if mode.maximum != MODE_MAXIMUM {
             return Err(format!("GET 0x22: unexpected maximum 0x{:04X}", mode.maximum));
         }
 

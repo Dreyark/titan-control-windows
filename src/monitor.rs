@@ -217,6 +217,8 @@ const READ_TRIES: usize = 4;
 /// Requests in a row without a valid reply after which the monitor counts as silent. At least 6 s, far more than its
 /// regular outages (0.5-1 s, in pairs).
 const SILENT_AFTER: u32 = 60;
+/// Maximum in the reply to a read of the picture profile; the plain register of the same code answers `ffff/0001`.
+const MODE_MAXIMUM: u16 = 0x0026;
 /// Requests of one [`MsiDdc::quick_probe`].
 const PROBE_FRAMES: usize = 6;
 const TABLE_RESEND_WAIT: Duration = Duration::from_millis(150);
