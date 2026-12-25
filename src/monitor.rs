@@ -783,7 +783,6 @@ fn query_windows_display_state(preferred_output: Option<&str>) -> io::Result<Sys
         refresh_rates.entry(key).or_default().push(refresh(mode));
     }
     Ok(SystemDisplayState {
-        output: device,
         current_resolution: resolution(info.current),
         current_refresh: refresh(info.current),
         current_scale_percent: info.scale_percent,
@@ -791,9 +790,16 @@ fn query_windows_display_state(preferred_output: Option<&str>) -> io::Result<Sys
         refresh_rates,
         // Windows has no public call to set the scaling.
         scaling_options: vec![info.scale_percent],
-        hdr: None,
+        hdr: system_hdr(&device),
+        output: device,
         screen_index: None,
     })
+}
+
+/// Windows: whether HDR of the display is on now; `None` = the display has no HDR or cannot be asked.
+#[cfg(windows)]
+pub fn system_hdr(output_name: &str) -> Option<bool> {
+    windows_hdr_state(output_name).and_then(|(supported, enabled)| supported.then_some(enabled))
 }
 
 #[cfg(not(windows))]

@@ -764,6 +764,22 @@ pub fn selftest(a: &Rc<App>, app: &adw::Application) {
                 "saturation restored after Color Enhance",
                 monitor::SATURATION_CODES.iter().all(|&code| a2.bindings.get(code) == Some(50)),
             );
+            // HDR reported by the monitor never touches the system HDR; the user's own choice asks for it. (Switched off
+            // again at once, so nothing is changed; skipped when HDR is on in Windows.) The simulated monitors have made-up
+            // outputs: the main display stands in for them.
+            if a2.system_display.borrow().is_none() {
+                a2.connector.borrow_mut().clear();
+                crate::refresh_system_display(&a2);
+            }
+            check("a display to test HDR with", a2.system_display.borrow().is_some());
+            if a2.system_hdr.get() != Some(true) {
+                let requests = a2.hdr_sync.get();
+                a2.bindings.apply(&HashMap::from([(monitor::VCP_HDR, monitor::HDR_VALUES[1])]), true);
+                check("reported HDR leaves the system alone", a2.hdr_sync.get() == requests);
+                a2.bindings.local_change(monitor::VCP_HDR, monitor::HDR_VALUES[2]);
+                check("chosen HDR goes to the system", a2.hdr_sync.get() == requests + 1);
+                a2.bindings.local_change(monitor::VCP_HDR, monitor::HDR_VALUES[0]);
+            }
             // Alias.
             if let Some(id) = a2.monitors.active() {
                 a2.cfg.borrow_mut().monitor_aliases.insert(id.cache_key(), "Prawy".into());

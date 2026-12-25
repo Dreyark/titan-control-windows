@@ -694,7 +694,7 @@ mod integration_tests {
 
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_DEVICE_INFO_TYPE,
     DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
     DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo,
     DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
@@ -821,9 +821,64 @@ fn display_target(device: &str) -> Option<(LUID, u32)> {
     None
 }
 
+// Windows 11 24H2 has separate calls for HDR. The older ones speak of "advanced color", which there also covers the
+// automatic color management of SDR screens, so they can report (and switch) the wrong thing. The `windows` crate
+// 0.58 does not have the new calls; the layouts are those of `wingdi.h` (SDK 10.0.26100).
+const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
+const SET_HDR_STATE: DISPLAYCONFIG_DEVICE_INFO_TYPE = DISPLAYCONFIG_DEVICE_INFO_TYPE(16);
+/// Bits of [`AdvancedColorInfo2::value`].
+const HDR_SUPPORTED: u32 = 1 << 4;
+const HDR_USER_ENABLED: u32 = 1 << 5;
+/// `DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR`.
+const COLOR_MODE_HDR: i32 = 2;
+
+/// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`.
+#[repr(C)]
+#[derive(Default)]
+struct AdvancedColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    value: u32,
+    color_encoding: i32,
+    bits_per_color_channel: u32,
+    active_color_mode: i32,
+}
+
+/// `DISPLAYCONFIG_SET_HDR_STATE`.
+#[repr(C)]
+struct SetHdrState {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    value: u32,
+}
+
+const _: () = assert!(size_of::<AdvancedColorInfo2>() == 36 && size_of::<SetHdrState>() == 24);
+
+/// [`hdr_state`] through the call of Windows 11 24H2; `None` on an older Windows.
+fn hdr_state_24h2(adapter: LUID, id: u32) -> Option<(bool, bool)> {
+    let mut info = AdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: GET_ADVANCED_COLOR_INFO_2,
+            size: size_of::<AdvancedColorInfo2>() as u32,
+            adapterId: adapter,
+            id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the header describes the structure it is the first field of; an unknown type is refused.
+    if unsafe { DisplayConfigGetDeviceInfo((&raw mut info).cast()) } != 0 {
+        return None;
+    }
+    let supported = info.value & HDR_SUPPORTED != 0;
+    Some((supported, supported && (info.value & HDR_USER_ENABLED != 0 || info.active_color_mode == COLOR_MODE_HDR)))
+}
+
 /// HDR of one display in Windows: `(supported, enabled)`; `None` when it cannot be asked.
 pub fn hdr_state(device: &str) -> Option<(bool, bool)> {
     let (adapter, id) = display_target(device)?;
+    hdr_state_24h2(adapter, id).or_else(|| advanced_color_state(adapter, id))
+}
+
+/// [`hdr_state`] through the call of Windows 10 and early Windows 11.
+fn advanced_color_state(adapter: LUID, id: u32) -> Option<(bool, bool)> {
     let mut info = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
             r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
@@ -842,9 +897,23 @@ pub fn hdr_state(device: &str) -> Option<(bool, bool)> {
     Some((value & 0b01 != 0, value & 0b10 != 0))
 }
 
-/// Turns HDR ("advanced color") of ONE display on or off.
+/// Turns HDR of ONE display on or off.
 pub fn set_hdr(device: &str, enable: bool) -> Result<(), String> {
     let (adapter, id) = display_target(device).ok_or("the display was not found in the display configuration")?;
+    let outcome = |result: i32| if result == 0 { Ok(()) } else { Err(format!("Windows refused to change HDR (error {result})")) };
+    if hdr_state_24h2(adapter, id).is_some() {
+        let state = SetHdrState {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: SET_HDR_STATE,
+                size: size_of::<SetHdrState>() as u32,
+                adapterId: adapter,
+                id,
+            },
+            value: enable as u32,
+        };
+        // SAFETY: the header describes the structure it is the first field of.
+        return outcome(unsafe { DisplayConfigSetDeviceInfo((&raw const state).cast()) });
+    }
     let mut state = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
             r#type: DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
@@ -856,8 +925,7 @@ pub fn set_hdr(device: &str, enable: bool) -> Result<(), String> {
     };
     state.Anonymous.value = enable as u32;
     // SAFETY: the header describes the structure it is the first field of.
-    let result = unsafe { DisplayConfigSetDeviceInfo(&state.header) };
-    if result == 0 { Ok(()) } else { Err(format!("Windows refused to change HDR (error {result})")) }
+    outcome(unsafe { DisplayConfigSetDeviceInfo(&state.header) })
 }
 
 #[cfg(test)]

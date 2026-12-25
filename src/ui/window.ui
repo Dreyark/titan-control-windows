@@ -483,7 +483,7 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
                             <child>
                               <object class="AdwActionRow" id="row_hdr">
                                 <property name="title">HDR</property>
-                                <property name="subtitle">W KDE Plasma (Wayland) włącza i wyłącza też HDR w systemie. Z firmware 2025-09-20 przy HDR włączonym w monitorze i w systemie zablokowane są: tryb obrazu, jasność, kontrast, DCR, Low Blue Light, Color Enhance, CR Enhance, Shadow Balance, Night Vision, DyDs, wyłączenie lokalnego przyciemniania, zakres RGB i lupa</property>
+                                <property name="subtitle">Zmiana tutaj włącza i wyłącza też HDR w systemie (Windows, KDE Plasma na Wayland). Z firmware 2025-09-20 przy HDR włączonym w monitorze i w systemie zablokowane są: tryb obrazu, jasność, kontrast, DCR, Low Blue Light, Color Enhance, CR Enhance, Shadow Balance, Night Vision, DyDs, wyłączenie lokalnego przyciemniania, zakres RGB i lupa</property>
                                 <child type="suffix">
                                   <object class="AdwToggleGroup" id="hdr">
                                     <property name="valign">3</property>

@@ -134,8 +134,7 @@ const PROFILE_LOCKED: &[u8] = &[
     monitor::VCP_DYDS,
 ];
 
-/// Monitor HDR is mirrored to the system HDR once the value has been stable this long (startup reads and profile
-/// changes can pass through other values first).
+/// The HDR chosen in the app is carried over to the system once the value has been stable this long.
 const HDR_SYNC_DELAY: Duration = Duration::from_millis(600);
 
 /// Position of 21:9 in the `ratio` combo.
@@ -841,6 +840,17 @@ fn bind_settings(a: &Rc<App>) {
     let led_buttons: Vec<gtk4::ToggleButton> = (1..=7).map(|index| ui.get(&format!("led_c{index}"))).collect();
     b.bind(VCP_LED_COLOR, Control::Buttons { buttons: led_buttons, values: values::LED_COLOR.to_vec() });
 
+    // HDR chosen in the app also turns the system HDR on or off (see `sync_system_hdr`).
+    {
+        let app = Rc::downgrade(a);
+        let tx = a.tx().clone();
+        b.set_sender(VCP_HDR, move |value| {
+            let _ = tx.send(WorkerCmd::Set(VCP_HDR, value));
+            if let Some(app) = app.upgrade() {
+                sync_system_hdr(&app);
+            }
+        });
+    }
     // Output Range: the monitor needs Auto (0) before another range.
     {
         let tx = a.tx().clone();
@@ -1212,7 +1222,6 @@ fn sync_state(a: &Rc<App>) {
     show_saturation(a);
 
     show_picture_mode(a);
-    sync_system_hdr(a);
     let hdr = get(VCP_HDR).and_then(|v| HDR_VALUES.iter().position(|&x| x == v)).unwrap_or(0);
     let gamma = get(VCP_GAMMA).and_then(|v| GAMMA_VALUES.iter().position(|&x| x == v)).unwrap_or(2);
     let changed = a.tray_choices.lock().map(|mut choices| {
@@ -1227,29 +1236,42 @@ fn sync_state(a: &Rc<App>) {
     multi::enforce_read_only(a);
 }
 
-/// Mirrors the monitor HDR (any mode but Off) to the system HDR of its output, once the value is stable.
+/// Carries the HDR the user has just chosen in the app (any mode but Off) over to the system HDR of the monitor's
+/// output, once the value is stable. Only the user's own choice does this: what the monitor reports by itself (at the
+/// start, after a change of the profile or the input) is shown and never changes the system.
 fn sync_system_hdr(a: &Rc<App>) {
     let Some(hdr) = a.bindings.get(monitor::VCP_HDR).map(|value| value != monitor::HDR_VALUES[0]) else { return };
-    // Unknown system state (no HDR query result): still turn HDR on when the monitor has it on.
-    if a.system_hdr.get().map_or(!hdr, |system| system == hdr) {
-        return;
-    }
+    let shown_output = |a: &App| a.system_display.borrow().as_ref().map(|state| state.output.clone());
+    let Some(output) = shown_output(a) else { return };
     let generation = a.hdr_sync.get().wrapping_add(1);
     a.hdr_sync.set(generation);
     let a2 = a.clone();
     glib::timeout_add_local_once(HDR_SYNC_DELAY, move || {
         let current = a2.bindings.get(monitor::VCP_HDR).map(|value| value != monitor::HDR_VALUES[0]);
-        let Some(output) = a2.system_display.borrow().as_ref().map(|state| state.output.clone()) else { return };
-        if a2.hdr_sync.get() != generation || current != Some(hdr) || a2.system_hdr.get() == Some(hdr) {
+        // Another monitor may be shown by now: the choice was not made for it.
+        if a2.hdr_sync.get() != generation || current != Some(hdr) || shown_output(&a2).as_ref() != Some(&output) {
             return;
+        }
+        // HDR can be switched in the Windows settings at any time, so its state is asked for now.
+        #[cfg(windows)]
+        a2.system_hdr.set(monitor::system_hdr(&output));
+        match a2.system_hdr.get() {
+            Some(system) if system == hdr => return,
+            // Not known: nothing to do on Windows (no HDR on this display); elsewhere HDR is still turned on.
+            None if cfg!(windows) || !hdr => return,
+            _ => {}
         }
         a2.system_hdr.set(Some(hdr));
         sync_state(&a2);
+        log!("[HDR] system HDR {} (chosen in the app)", if hdr { "on" } else { "off" });
         std::thread::spawn(move || {
             if let Err(error) = monitor::set_system_hdr(&output, hdr) {
                 log!("[HDR] system HDR {}: {error}", if hdr { "on" } else { "off" });
             }
         });
+        // The switch of the Windows HDR shows what Windows says afterwards.
+        #[cfg(windows)]
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || multi::refresh_display_extras(&a2));
     });
 }
 
