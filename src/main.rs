@@ -993,9 +993,12 @@ fn show_saturation(a: &Rc<App>) {
     let was_on = a.color_enhance_level.replace(level) > 0;
     let current = |index: usize| a.bindings.get(monitor::SATURATION_CODES[index]);
     let forced = monitor::color_enhance_saturation(level);
+    // Copied out first: restoring the values below re-enters this function (through the change notification), and a
+    // borrow of the cell held across that call would make its own update panic.
+    let saved_saturation = *a.user_saturation.borrow();
     let values: [Option<u16>; 6] = if let Some(forced) = forced {
         forced.map(Some)
-    } else if was_on && let Some(saved) = *a.user_saturation.borrow() {
+    } else if was_on && let Some(saved) = saved_saturation {
         for (index, code) in monitor::SATURATION_CODES.into_iter().enumerate() {
             if current(index) != Some(saved[index]) {
                 a.bindings.local_change(code, saved[index]);

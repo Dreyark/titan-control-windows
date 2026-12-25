@@ -755,6 +755,15 @@ pub fn selftest(a: &Rc<App>, app: &adw::Application) {
                 // Writing is on from the start: a slider of a Custom profile is usable.
                 check("sliders are not greyed out", a2.bindings.is_sensitive(monitor::VCP_BRIGHTNESS));
             }
+            // Color Enhance sets the saturation itself; switched off, the user's saturation comes back.
+            let saturation = |value: u16| monitor::SATURATION_CODES.map(|code| (code, value));
+            a2.bindings.apply(&saturation(50).into_iter().chain([(monitor::VCP_COLOR_ENHANCE, 0)]).collect(), false);
+            a2.bindings.apply(&saturation(61).into_iter().chain([(monitor::VCP_COLOR_ENHANCE, 5)]).collect(), false);
+            a2.bindings.local_change(monitor::VCP_COLOR_ENHANCE, 0);
+            check(
+                "saturation restored after Color Enhance",
+                monitor::SATURATION_CODES.iter().all(|&code| a2.bindings.get(code) == Some(50)),
+            );
             // Alias.
             if let Some(id) = a2.monitors.active() {
                 a2.cfg.borrow_mut().monitor_aliases.insert(id.cache_key(), "Prawy".into());
