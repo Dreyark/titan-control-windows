@@ -51,7 +51,7 @@ differs. On Linux a single session is started by the old code path, so its behav
   drops writes, and only sends a few plain version reads after 3, 5, 10, 20 and then every 30 s until two replies in a
   row arrive. Then it connects as at the start.
 - **No profile table over Dxva2.** Entering the table stream (`GET 99 → GET 22 → GET <profile>`) switches the monitor to
-  Standard Default (`22 = 1`), as the original project found; a log of version 1.1.0 is consistent with it (`22` went from 2 to 1 by itself). On Windows
+  Standard Default (`22 = 1`), as the original project found and a test on the monitor confirmed. On Windows
   the settings of every profile are therefore read one by one. The User 1-3 RGB gains, which only the table has, are
   shown as last set in the app.
 - **System HDR** is switched only for the user's own choice. Windows 11 24H2 has separate calls for HDR and wide color
@@ -70,14 +70,15 @@ Reads, `GET 99` reads, firmware code; switching between the monitors; writes of 
 contrast, Low Blue Light, gamma, Night Vision, Local Dimming, DyDs, color temperature, saturation, LED brightness, FPS
 counter, stopwatch, crosshair, volume) with read-back, and that a write to one monitor never reaches the other; unplug
 and replug of a cable; change of the picture mode in the monitor shown in the window. Version 1.1.1: start with both
-monitors, all settings and the active profile (reads only).
+monitors, all settings, HDR of a screen on and off through the Windows 11 24H2 calls, and a *Custom* profile that stays
+selected while the app reads it (read through the table, it did go back to Standard).
 
 ## Not verified
 
 - **Linux:** the Linux-only code (`cfg(unix)`: raw I²C, EDID over I²C, DRM scan) was moved and adapted; it compiles
   (`cargo check --target x86_64-unknown-linux-gnu`) but has not been run. Please test it before relying on it.
-- **Version 1.1.1 on the monitors:** switching the input, a monitor that shows another input, HDR switched together with
-  Windows, and a *Custom* profile that stays selected (tested with the simulated monitor only).
+- **Version 1.1.1 on the monitors:** switching the input to HDMI (the original project did it with `57 = 4`) and a
+  monitor that shows another input (tested with the simulated monitor only).
 - Changing resolution, refresh rate and HDR from the window; autostart after a reboot; the tray menu; the installer and
   the CI workflow (they could not be run where the port was written).
 - **AI Dual Mode** (UHD 160 Hz ⇄ FHD 320 Hz) has no DDC code: scans of every register with the mode off and on found

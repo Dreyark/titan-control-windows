@@ -244,10 +244,10 @@ Set the new `version` in `Cargo.toml`, commit, then push a tag with the same num
 git tag v1.2.3 && git push origin v1.2.3
 ```
 
-The [Release workflow](.github/workflows/release.yml) builds the tar.gz, deb, rpm and AppImage and publishes them,
-with checksums, as a GitHub release (a tag with a suffix, such as `v1.2.3-beta.1`, becomes a pre-release). The tag
-must match the version in `Cargo.toml`, or the workflow stops. The workflow can also be started by hand from the
-*Actions* tab: it then only builds the files and keeps them as downloadable artifacts.
+The [Windows workflow](.github/workflows/windows.yml) tests and builds the installer and the portable ZIP and publishes
+them as a GitHub release, with the section of that version from the changelog as its description. The Linux packages
+(tar.gz, deb, rpm and AppImage) are built by the [Release workflow](.github/workflows/release.yml), which is started by
+hand from the *Actions* tab and keeps the files as downloadable artifacts.
 
 ## License
 

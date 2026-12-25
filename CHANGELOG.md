@@ -17,6 +17,8 @@ from its version 1.0.1 (MIT license, original copyright kept). Earlier history i
 - **Windows: a *Custom* picture mode is no longer switched to Standard (Default) while its settings are read.** The
   profile table is not read on Windows any more, so changes of the User 1-3 RGB gains made in the OSD do not appear in
   the app there.
+- **Picture mode read reliably:** the monitor sometimes answers with another register, which looked like Standard
+  (Default); such a reply is now recognised and read again.
 - **Development:** `TITAN_FAKE_SILENT=1` (simulated monitors that do not answer at first); tests no longer write the
   settings cache of the installed app. The Linux code was checked with `cargo check`; it has not been run.
 

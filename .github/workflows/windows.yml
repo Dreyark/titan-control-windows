@@ -83,6 +83,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = '${{ github.ref_name }}'
+          # The section of this version in the changelog.
+          $pattern = '(?ms)^## ' + [regex]::Escape($tag.TrimStart('v')) + '\b[^\n]*\n(.*?)(?=^## |\z)'
+          $changes = [regex]::Match((Get-Content -Raw -Encoding utf8 CHANGELOG.md), $pattern).Groups[1].Value.Trim()
           $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like '*.zip' -or $_.Name -like '*-setup.exe' } | ForEach-Object { $_.FullName })
           $notes = @"
           Windows 10/11 (x64) build of Titan Control.
@@ -91,8 +94,12 @@ jobs:
           - **TitanControl-*-windows-x64.zip**: portable, unpack and run ``bin\titan_control.exe``.
 
           The files are not code-signed, so Windows SmartScreen may warn you ("More info" → "Run anyway").
-          The program starts read-only; read the [README](https://github.com/${{ github.repository }}#windows-10-and-11-x64) and the
-          [FAQ](https://github.com/${{ github.repository }}/blob/main/FAQ.md#windows-questions) before you enable writing.
+          See the [README](https://github.com/${{ github.repository }}#windows-10-and-11-x64) and the
+          [FAQ](https://github.com/${{ github.repository }}/blob/main/FAQ.md#windows-questions).
+
+          ## Changes
+
+          $changes
           "@
           Set-Content -Path release-notes.md -Value $notes -Encoding utf8
           gh release create $tag @files --title "Titan Control $tag (Windows)" --notes-file release-notes.md --verify-tag

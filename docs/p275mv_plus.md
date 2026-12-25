@@ -80,7 +80,7 @@ The monitor has two register sets under the same codes.
 
 | Code | `[99]` | Plain |
 | --- | --- | --- |
-| `22` | picture profile (max `0x26`) | `ffff/0001`, meaning unknown |
+| `22` | picture profile (max `0x26`) | `ffff/0001`, meaning unknown; now and then also the reply after an answered `GET 99`, so check the maximum |
 | `24` | aspect ratio | other encoding (`[99]` 1 ↔ plain 4, 5 ↔ 5) |
 | `26` | gamma (2–12) | gamma in another encoding (4 at 2.2) |
 | `30` | refresh rate counter 0/1 | Low Blue Light 0–100 (steps of 25) |
