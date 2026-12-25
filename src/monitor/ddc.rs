@@ -67,6 +67,8 @@ pub struct MsiDdc {
     /// The guard runs before the first write after (re)connecting.
     identity_verified: bool,
     gone: bool,
+    /// Requests in a row that got no valid reply (see [`MsiDdc::is_silent`]).
+    unanswered: u32,
     last_request: Option<Instant>,
     /// Set after a failed exchange: the next operation first waits for the monitor to answer again.
     needs_settle: bool,
@@ -270,6 +272,7 @@ impl MsiDdc {
             identity_guard: None,
             identity_verified: false,
             gone: false,
+            unanswered: 0,
             last_request: None,
             needs_settle: true,
         }
@@ -464,7 +467,7 @@ impl MsiDdc {
                 Err(error) => {
                     last = error;
                     self.needs_settle = true;
-                    if self.gone {
+                    if self.gone || self.is_silent() {
                         break;
                     }
                     thread::sleep(RETRY_WAIT);
@@ -496,10 +499,39 @@ impl MsiDdc {
         let result = self.transport.get_frame(code);
         match &result {
             Err(FrameError::Disconnected) => self.gone = true,
-            Ok(_) => self.gone = false,
-            Err(_) => {}
+            Ok(_) => {
+                self.gone = false;
+                self.unanswered = 0;
+            }
+            Err(FrameError::Unsupported) => self.unanswered = 0,
+            Err(_) => self.unanswered = self.unanswered.saturating_add(1),
         }
         result
+    }
+
+    /// The monitor is connected but has not answered for a long time (`SILENT_AFTER` requests): it shows another input
+    /// or sleeps. Reads give up quickly in this state, and one valid reply ends it.
+    pub fn is_silent(&self) -> bool {
+        !self.gone && self.unanswered >= SILENT_AFTER
+    }
+
+    /// Cheap check whether the monitor answers: at most `PROBE_FRAMES` plain version reads, two valid replies in a row.
+    pub fn quick_probe(&mut self) -> bool {
+        let mut good = 0;
+        for _ in 0..PROBE_FRAMES {
+            match self.get_vcp_frame(VCP_VERSION) {
+                Ok(_) => good += 1,
+                Err(_) => good = 0,
+            }
+            if good == 2 {
+                self.needs_settle = false;
+                return true;
+            }
+            if self.gone {
+                break;
+            }
+        }
+        false
     }
 
     /// The transport reported that the monitor no longer exists (until a reply arrives again).
@@ -524,6 +556,9 @@ impl MsiDdc {
                     }
                 }
                 Err(_) => good = 0,
+            }
+            if self.is_silent() {
+                return false;
             }
         }
         false
@@ -565,6 +600,9 @@ impl MsiDdc {
                     matches = 1;
                     last_error = error;
                 }
+            }
+            if self.is_silent() {
+                return Err(io::Error::other("the monitor does not answer"));
             }
             thread::sleep(Duration::from_millis(500));
         }

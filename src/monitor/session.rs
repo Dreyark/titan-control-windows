@@ -92,18 +92,29 @@ pub fn forward_tagged(
 }
 
 /// Routes the commands of the UI: to the monitor chosen with `WorkerCmd::SelectMonitor`, never to another one.
-/// Commands that arrive before a monitor is chosen wait for it. The firmware setting concerns every monitor.
+/// Commands that arrive before a monitor is chosen wait for it, except writes. The firmware setting concerns every
+/// monitor.
 pub struct Router {
     manager: SessionManager,
     active: Option<MonitorId>,
     pending: Vec<WorkerCmd>,
+    /// The firmware setting, for sessions that start later.
+    dyds_with_adaptive_sync: Option<bool>,
 }
 
 const PENDING_LIMIT: usize = 64;
 
 impl Router {
     pub fn new(manager: SessionManager) -> Self {
-        Self { manager, active: None, pending: Vec::new() }
+        Self { manager, active: None, pending: Vec::new(), dyds_with_adaptive_sync: None }
+    }
+
+    /// Takes a new session (in the place of an older one of the same monitor) and tells it the firmware setting.
+    pub fn start(&mut self, session: MonitorSession) {
+        if let Some(allowed) = self.dyds_with_adaptive_sync {
+            let _ = session.cmd_tx.send(WorkerCmd::DydsWithAdaptiveSync(allowed));
+        }
+        self.manager.replace_or_add(session);
     }
 
     pub fn active(&self) -> Option<&MonitorId> {
@@ -140,9 +151,20 @@ impl Router {
                 }
             }
             WorkerCmd::DydsWithAdaptiveSync(allowed) => {
+                self.dyds_with_adaptive_sync = Some(allowed);
                 for id in self.manager.ids() {
                     self.manager.send(&id, WorkerCmd::DydsWithAdaptiveSync(allowed));
                 }
+            }
+            // No monitor is shown yet: whichever of them is silent should look again now.
+            WorkerCmd::RefreshAll if self.active.is_none() => {
+                for id in self.manager.ids() {
+                    self.manager.send(&id, WorkerCmd::RefreshAll);
+                }
+            }
+            // A write is meant for the monitor that was shown when it was made, never for the next one.
+            WorkerCmd::Set(code, value) if self.active.is_none() => {
+                log!("[SESSION] VCP 0x{code:02X} = {value} dropped: no monitor is selected");
             }
             cmd => match &self.active {
                 Some(id) => {
@@ -220,6 +242,26 @@ mod tests {
         router.on_command(WorkerCmd::Set(0x10, 1));
         assert!(rx_b.try_recv().is_err(), "no monitor is selected any more");
         assert!(matches!(rx_a.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn a_session_that_starts_later_learns_the_firmware_setting() {
+        let (mut router, _a, _b, _rx_a, _rx_b) = two();
+        router.on_command(WorkerCmd::DydsWithAdaptiveSync(true));
+        let (session, rx) = session(&id("P275MV PLUS", "C"));
+        router.start(session);
+        assert!(matches!(rx.try_recv(), Ok(WorkerCmd::DydsWithAdaptiveSync(true))));
+    }
+
+    #[test]
+    fn without_a_shown_monitor_a_refresh_wakes_all_and_a_write_is_dropped() {
+        let (mut router, a, _b, rx_a, rx_b) = two();
+        router.on_command(WorkerCmd::RefreshAll);
+        assert!(matches!(rx_a.try_recv(), Ok(WorkerCmd::RefreshAll)));
+        assert!(matches!(rx_b.try_recv(), Ok(WorkerCmd::RefreshAll)));
+        router.on_command(WorkerCmd::Set(0x10, 1));
+        router.on_command(WorkerCmd::SelectMonitor(a));
+        assert!(rx_a.try_recv().is_err() && rx_b.try_recv().is_err(), "the write must not wait for the next monitor");
     }
 
     #[test]

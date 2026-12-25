@@ -37,6 +37,8 @@ pub struct MockMonitor {
     pub busy_every_nth_get: Option<u32>,
     /// Every n-th GET answers garbage.
     pub garbage_every_nth_get: Option<u32>,
+    /// The monitor shows another input: it answers nothing and ignores writes.
+    pub silent: bool,
 }
 
 impl MockMonitor {
@@ -65,6 +67,7 @@ impl MockMonitor {
             drop_every_nth_write: None,
             busy_every_nth_get: None,
             garbage_every_nth_get: None,
+            silent: false,
         }
     }
 
@@ -75,6 +78,9 @@ impl MockMonitor {
 
     pub fn get(&mut self, code: u8) -> Result<VcpReply, FrameError> {
         self.frames += 1;
+        if self.silent {
+            return Err(FrameError::Garbage);
+        }
         if self.garbage_every_nth_get.is_some_and(|n| self.frames.is_multiple_of(n)) {
             // The fragment is consumed but its reply is lost: `GET FF` repeats it.
             self.armed = false;
@@ -143,6 +149,9 @@ impl MockMonitor {
 
     pub fn write(&mut self, code: u8, value: u16) {
         self.write_attempts += 1;
+        if self.silent {
+            return;
+        }
         if self.drop_every_nth_write.is_some_and(|n| self.write_attempts.is_multiple_of(n)) {
             return;
         }
@@ -255,6 +264,104 @@ fn reads_the_profile_table_from_the_mock() {
         }
         ActiveProfile::Default(_) => panic!("profile 2 is a Custom profile"),
     }
+}
+
+#[test]
+fn a_silent_monitor_is_recognised_and_does_not_block() {
+    assert!(REQUEST_GAP * SILENT_AFTER >= Duration::from_secs(5), "the regular outages must not count as silence");
+    let (state, mut ddc) = mock(2);
+    assert!(ddc.get_vcp(VCP_VOLUME).is_ok());
+    state.lock().unwrap().silent = true;
+    assert!(ddc.get_vcp(VCP_VOLUME).is_err());
+    assert!(ddc.is_silent() && !ddc.is_gone());
+    // From now on a read gives up at once, and so does the profile read.
+    let started = Instant::now();
+    assert!(ddc.get_vcp(VCP_VOLUME).is_err());
+    assert!(ddc.read_active_profile(TABLE_CONFIRMATIONS).is_err());
+    assert!(!ddc.quick_probe());
+    assert!(started.elapsed() < Duration::from_secs(4), "took {:?}", started.elapsed());
+    // The monitor shows this computer again.
+    state.lock().unwrap().silent = false;
+    assert!(ddc.quick_probe());
+    assert!(!ddc.is_silent());
+    assert_eq!(ddc.get_vcp(VCP_VOLUME).unwrap(), 20);
+}
+
+/// Runs [`serve`] on a simulated monitor in a thread, the way the Windows session does.
+fn serve_mock(
+    name: &str,
+    state: Arc<Mutex<MockMonitor>>,
+    lost: Arc<AtomicBool>,
+) -> (mpsc::Sender<WorkerCmd>, async_channel::Receiver<UiCmd>, thread::JoinHandle<()>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let (ui_tx, ui_rx) = async_channel::unbounded();
+    let name = name.to_string();
+    let handle = thread::spawn(move || {
+        serve(&name, &cmd_rx, &ui_tx, &[Duration::from_millis(200)], |quick| {
+            if lost.load(Ordering::SeqCst) {
+                return Attempt::Lost;
+            }
+            let mut ddc = MsiDdc::new(Box::new(MockTransport::new(state.clone())));
+            let answers = if quick { ddc.quick_probe() } else { wake_ddc(&mut ddc) || wake_ddc(&mut ddc) };
+            if answers { Attempt::Connected(Box::new((ddc, tests::dummy_info(), false))) } else { Attempt::Silent }
+        });
+    });
+    (cmd_tx, ui_rx, handle)
+}
+
+/// Waits for the next event that satisfies `wanted` (other events are skipped).
+fn wait_for(events: &async_channel::Receiver<UiCmd>, wanted: impl Fn(&UiCmd) -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match events.try_recv() {
+            Ok(event) if wanted(&event) => return true,
+            Ok(_) => {}
+            Err(async_channel::TryRecvError::Empty) => thread::sleep(Duration::from_millis(20)),
+            Err(async_channel::TryRecvError::Closed) => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn a_session_survives_a_monitor_that_shows_another_input() {
+    let state = Arc::new(Mutex::new(MockMonitor::new(2)));
+    let (commands, events, handle) = serve_mock("TEST input switch", state.clone(), Arc::default());
+    assert!(wait_for(&events, |event| matches!(event, UiCmd::MonitorFound(_))), "connected at the start");
+
+    state.lock().unwrap().silent = true;
+    assert!(wait_for(&events, |event| matches!(event, UiCmd::Silent)), "the window is told that nothing answers");
+    // A write made meanwhile is dropped: it must not arrive when the monitor is back.
+    let writes = state.lock().unwrap().writes.len();
+    commands.send(WorkerCmd::Set(VCP_VOLUME, 99)).unwrap();
+    commands.send(WorkerCmd::RefreshAll).unwrap();
+    thread::sleep(Duration::from_millis(300));
+
+    state.lock().unwrap().silent = false;
+    assert!(wait_for(&events, |event| matches!(event, UiCmd::MonitorFound(_))), "connects again by itself");
+    assert!(!state.lock().unwrap().writes[writes..].contains(&(VCP_VOLUME, 99)));
+    // Writes work again.
+    commands.send(WorkerCmd::Set(VCP_VOLUME, 35)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.lock().unwrap().vendor[&VCP_VOLUME] != 35 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(state.lock().unwrap().vendor[&VCP_VOLUME], 35);
+
+    drop(commands);
+    handle.join().unwrap();
+}
+
+#[test]
+fn a_session_starts_with_a_silent_monitor_and_ends_when_it_is_lost() {
+    let state = Arc::new(Mutex::new(MockMonitor::new(2)));
+    state.lock().unwrap().silent = true;
+    let lost = Arc::new(AtomicBool::new(false));
+    let (_commands, events, handle) = serve_mock("TEST silent start", state, lost.clone());
+    assert!(wait_for(&events, |event| matches!(event, UiCmd::Silent)));
+    lost.store(true, Ordering::SeqCst);
+    assert!(wait_for(&events, |event| matches!(event, UiCmd::Responding(false))), "the display is gone");
+    handle.join().unwrap();
 }
 
 #[test]

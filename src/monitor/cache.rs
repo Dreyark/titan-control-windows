@@ -31,6 +31,10 @@ pub(super) struct CacheStore {
 }
 
 pub(super) fn cache_file() -> PathBuf {
+    // Tests never touch the cache of the installed app.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("titan_control_test_{}", std::process::id())).join("settings_cache.json");
+    }
     match crate::paths::config_base() {
         Some(base) => base.join("titan_control").join("settings_cache.json"),
         None => PathBuf::from("./settings_cache.json"),

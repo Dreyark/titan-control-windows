@@ -81,6 +81,12 @@ Adw.ApplicationWindow window {
         }
 
         [top]
+        Adw.Banner monitor_banner {
+          title: "Monitor nie odpowiada (pokazuje inne wejście?). Przełącz go na ten komputer, aplikacja połączy się sama";
+          revealed: false;
+        }
+
+        [top]
         Gtk.ScrolledWindow tabs_scroller {
           visible: false;
           vscrollbar-policy: never;

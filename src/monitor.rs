@@ -214,6 +214,11 @@ const UNSUPPORTED_WAIT: Duration = Duration::from_millis(200);
 /// including the read itself), so only a short pause is kept.
 const VERIFY_DELAY: Duration = Duration::from_millis(50);
 const READ_TRIES: usize = 4;
+/// Requests in a row without a valid reply after which the monitor counts as silent. At least 6 s, far more than its
+/// regular outages (0.5-1 s, in pairs).
+const SILENT_AFTER: u32 = 60;
+/// Requests of one [`MsiDdc::quick_probe`].
+const PROBE_FRAMES: usize = 6;
 const TABLE_RESEND_WAIT: Duration = Duration::from_millis(150);
 const TABLE_RESEND_TRIES: usize = 12;
 const TABLE_BUDGET: Duration = Duration::from_secs(60);
@@ -268,6 +273,9 @@ pub enum WorkerCmd {
 pub enum UiCmd {
     /// The monitor answers again (`true`) or its connection is gone (`false`, e.g. the cable was pulled).
     Responding(bool),
+    /// The monitor is connected but does not answer DDC (it shows another input, or sleeps). Its session keeps checking
+    /// and sends `MonitorFound` once it answers.
+    Silent,
     /// The monitors that will be connected (sent first, so the UI can list them before they answer).
     Detected(Vec<MonitorId>),
     MonitorFound(MonitorInfo),
@@ -1380,14 +1388,13 @@ fn start_sessions(worker_rx: mpsc::Receiver<WorkerCmd>, events: async_channel::S
             log!("[WIN] {} EDID: {}", target.device, target.id.label());
         }
         if targets.is_empty() {
-            log!("[DDC] No compatible monitor found");
-            system(UiCmd::Error("Monitor not found".into()));
-            return;
+            // Windows may drop a display that shows another input; the scans below notice it when it is back.
+            log!("[WIN] no P275MV monitor is connected: waiting for one");
         }
         let ids: Vec<MonitorId> = targets.iter().map(|target| target.id.clone()).collect();
         migrate_legacy_cache(&ids);
         // The UI lists the monitors before they answer.
-        let _ = events.send_blocking(SessionEvent { monitor: ids[0].clone(), cmd: UiCmd::Detected(ids) });
+        system(UiCmd::Detected(ids));
 
         let mut router = Router::new(SessionManager::default());
         for target in targets {
@@ -1432,12 +1439,7 @@ fn start_sessions(worker_rx: mpsc::Receiver<WorkerCmd>, events: async_channel::S
 fn start_session(router: &mut Router, target: SessionTarget, events: &async_channel::Sender<SessionEvent>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
     let dead = std::sync::Arc::new(AtomicBool::new(false));
-    router.manager_mut().replace_or_add(MonitorSession {
-        id: target.id.clone(),
-        device: target.device.clone(),
-        cmd_tx,
-        dead: dead.clone(),
-    });
+    router.start(MonitorSession { id: target.id.clone(), device: target.device.clone(), cmd_tx, dead: dead.clone() });
     spawn_session(target, cmd_rx, events.clone(), dead);
 }
 
@@ -1470,7 +1472,8 @@ fn rescan(router: &mut Router, events: &async_channel::Sender<SessionEvent>) {
     }
 }
 
-/// Runs one monitor: connects, then serves its commands. Its events are tagged with the monitor id.
+/// Runs one monitor: connects, then serves its commands, and connects again when it has been silent for a while. Its
+/// events are tagged with the monitor id.
 #[cfg(windows)]
 fn spawn_session(
     target: SessionTarget,
@@ -1484,14 +1487,34 @@ fn spawn_session(
     thread::spawn(move || {
         let _timer = crate::platform::windows::TimerResolution::new();
         let key = target.id.cache_key();
-        let Some((ddc, info, table_read)) = try_connect(&target.device, &target.id.name, &key, Some(&target.drm), &ui_tx)
-        else {
-            log!("[DDC] {}: could not connect", target.id.label());
-            let _ = ui_tx.send_blocking(UiCmd::Error("Monitor not found".into()));
-            return;
-        };
-        let _ = ui_tx.send_blocking(UiCmd::MonitorFound(info));
-        Worker::new(ddc, key, ui_tx, table_read).run(&cmd_rx);
+        serve(&key, &cmd_rx, &ui_tx, &PROBE_STEPS, |quick| {
+            if quick {
+                // The displays may have been renumbered meanwhile: the device name must still mean this monitor.
+                match crate::platform::windows::current_identity(&target.device) {
+                    Ok(now) if now == target.id => {}
+                    Ok(now) => {
+                        log!("[DDC] {} is now {}, not {}", target.device, now.label(), target.id.label());
+                        return Attempt::Lost;
+                    }
+                    Err(error) => {
+                        log!("[DDC] {}: {error}", target.id.label());
+                        return Attempt::Lost;
+                    }
+                }
+                match open_ddc(&target.device).map(|mut ddc| ddc.quick_probe()) {
+                    Ok(true) => {}
+                    Ok(false) => return Attempt::Silent,
+                    Err(error) => {
+                        log!("[DDC] {}: {error}", target.id.label());
+                        return Attempt::Lost;
+                    }
+                }
+            }
+            match try_connect(&target.device, &target.id.name, &key, Some(&target.drm), &ui_tx) {
+                Some(connection) => Attempt::Connected(Box::new(connection)),
+                None => Attempt::Silent,
+            }
+        });
     });
 }
 
@@ -1499,7 +1522,8 @@ fn spawn_session(
 fn start_worker_hw(worker_rx: mpsc::Receiver<WorkerCmd>, ui_tx: async_channel::Sender<UiCmd>) {
     thread::spawn(move || {
         let mut found = None;
-        let mut current_monitor_name = None;
+        // A monitor recognised by its EDID that did not answer (it may show another input): (I2C path, name).
+        let mut silent: Option<(String, String)> = None;
 
         let _ = ui_tx.send_blocking(UiCmd::Progress("Detecting monitors...".into()));
         let drm_monitors = get_drm_monitors();
@@ -1527,10 +1551,9 @@ fn start_worker_hw(worker_rx: mpsc::Receiver<WorkerCmd>, ui_tx: async_channel::S
                 .or_else(|| get_edid_name_retry(cached_path, 1));
             if let Some(name) = cached_name {
                 let drm_info = drm_monitors.iter().find(|monitor| monitor.name == name);
-                if let Some((ddc, info, table_read)) = try_connect(cached_path, &name, &name, drm_info, &ui_tx) {
-                    let _ = ui_tx.send_blocking(UiCmd::MonitorFound(info));
-                    current_monitor_name = Some(name);
-                    found = Some((ddc, table_read));
+                match try_connect(cached_path, &name, &name, drm_info, &ui_tx) {
+                    Some(connection) => found = Some((connection, cached_path.clone(), name)),
+                    None => silent = Some((cached_path.clone(), name)),
                 }
             }
         }
@@ -1564,22 +1587,39 @@ fn start_worker_hw(worker_rx: mpsc::Receiver<WorkerCmd>, ui_tx: async_channel::S
             }
 
             let drm_info = drm_monitors.iter().find(|monitor| monitor.name == name);
-            if let Some((ddc, info, table_read)) = try_connect(&p, &name, &name, drm_info, &ui_tx) {
-                let _ = ui_tx.send_blocking(UiCmd::MonitorFound(info));
-                current_monitor_name = Some(name.clone());
-                found = Some((ddc, table_read));
-                break;
+            match try_connect(&p, &name, &name, drm_info, &ui_tx) {
+                Some(connection) => {
+                    found = Some((connection, p, name));
+                    break;
+                }
+                // Only a P275MV is worth waiting for; the bus of another display may never answer.
+                None if silent.is_none() && name.contains("P275MV") => silent = Some((p, name)),
+                None => {}
             }
         }
 
-        let Some((ddc, table_read)) = found else {
-            log!("[DDC] No compatible monitor found");
-            let _ = ui_tx.send_blocking(UiCmd::Error("Monitor not found".into()));
-            return;
+        let (mut first, path, name) = match (found, silent) {
+            (Some((connection, path, name)), _) => (Some(connection), path, name),
+            (None, Some((path, name))) => (None, path, name),
+            (None, None) => {
+                log!("[DDC] No compatible monitor found");
+                let _ = ui_tx.send_blocking(UiCmd::Error("Monitor not found".into()));
+                return;
+            }
         };
-
-        let monitor_name = current_monitor_name.unwrap_or_else(|| "default".into());
-        Worker::new(ddc, monitor_name, ui_tx, table_read).run(&worker_rx);
+        let drm_info = drm_monitors.iter().find(|monitor| monitor.name == name);
+        serve(&name, &worker_rx, &ui_tx, &PROBE_STEPS, |_| {
+            if let Some(connection) = first.take() {
+                return Attempt::Connected(Box::new(connection));
+            }
+            if !MsiDdc::open(&path).map(|mut ddc| ddc.quick_probe()).unwrap_or(false) {
+                return Attempt::Silent;
+            }
+            match try_connect(&path, &name, &name, drm_info, &ui_tx) {
+                Some(connection) => Attempt::Connected(Box::new(connection)),
+                None => Attempt::Silent,
+            }
+        });
     });
 }
 
@@ -1804,6 +1844,11 @@ pub fn fake_monitors(events: &async_channel::Sender<SessionEvent>) -> bool {
             let _ = events.send_blocking(SessionEvent { monitor: monitor.clone(), cmd });
         };
         send(&ids[0], UiCmd::Detected(ids.clone()));
+        // `TITAN_FAKE_SILENT=1`: the monitors show another input at first and answer after 4 s.
+        if std::env::var_os("TITAN_FAKE_SILENT").is_some() {
+            ids.iter().for_each(|id| send(id, UiCmd::Silent));
+            thread::sleep(Duration::from_secs(4));
+        }
         for (index, id) in ids.iter().enumerate() {
             thread::sleep(Duration::from_millis(200 + 100 * index as u64));
             let brightness = 30 + 50 * index as u16;

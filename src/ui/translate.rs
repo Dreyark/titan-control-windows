@@ -44,6 +44,7 @@ const PL_EN: &[(&str, &str)] = &[
     ("Temperatura barwowa", "Color temperature"),
     ("Efekty", "Effects"),
     ("Zmiana tutaj włącza i wyłącza też HDR w systemie (Windows, KDE Plasma na Wayland). Z firmware 2025-09-20 przy HDR włączonym w monitorze i w systemie zablokowane są: tryb obrazu, jasność, kontrast, DCR, Low Blue Light, Color Enhance, CR Enhance, Shadow Balance, Night Vision, DyDs, wyłączenie lokalnego przyciemniania, zakres RGB i lupa", "A change made here also turns HDR on and off in the system (Windows, KDE Plasma on Wayland). With firmware 2025-09-20, while HDR is on in both the monitor and the system, these are locked: picture mode, brightness, contrast, DCR, Low Blue Light, Color Enhance, CR Enhance, Shadow Balance, Night Vision, DyDs, turning local dimming off, RGB range and the magnifier"),
+    ("Monitor nie odpowiada (pokazuje inne wejście?). Przełącz go na ten komputer, aplikacja połączy się sama", "The monitor does not answer (is it showing another input?). Switch it to this computer and the app connects by itself"),
     ("Niedostępna przy włączonym Adaptive-Sync", "Not available while Adaptive-Sync is on"),
     ("Eyeshield Reminder. Przez DDC można je tylko włączyć (co 30 min) lub wyłączyć; inny odstęp ustawisz w OSD", "Eyeshield Reminder. Over DDC it can only be turned on (every 30 min) or off; set another interval in the OSD"),
     ("Podświetlenie", "Backlight"),
@@ -295,6 +296,9 @@ impl Translator {
         if widget.is::<adw::PreferencesGroup>() {
             self.property(object, "title");
             self.property(object, "description");
+        }
+        if widget.is::<adw::Banner>() {
+            self.property(object, "title");
         }
         if widget.is::<adw::PreferencesPage>()
             || widget.is::<adw::NavigationPage>()

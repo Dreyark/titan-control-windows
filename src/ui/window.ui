@@ -221,6 +221,12 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
               </object>
             </child>
             <child type="top">
+              <object class="AdwBanner" id="monitor_banner">
+                <property name="title">Monitor nie odpowiada (pokazuje inne wejście?). Przełącz go na ten komputer, aplikacja połączy się sama</property>
+                <property name="revealed">false</property>
+              </object>
+            </child>
+            <child type="top">
               <object class="GtkScrolledWindow" id="tabs_scroller">
                 <property name="visible">false</property>
                 <property name="vscrollbar-policy">2</property>

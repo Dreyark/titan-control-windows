@@ -21,12 +21,28 @@ pub struct MonitorView {
     pub settings: HashMap<u8, u16>,
     /// The session could not connect.
     pub failed: bool,
+    /// The monitor is connected but does not answer (it shows another input, or sleeps); its session keeps checking.
+    pub silent: bool,
     /// Last error of the session (shown next to the monitor in the list).
     pub error: Option<String>,
 }
 
+impl MonitorView {
+    /// Connected and answering, as far as the window knows.
+    fn answers(&self) -> bool {
+        self.info.is_some() && !self.silent && self.error.as_deref() != Some("disconnected")
+    }
+
+    /// Its session has tried to connect without success (it may still succeed later).
+    fn tried(&self) -> bool {
+        self.failed || self.silent || self.error.is_some()
+    }
+}
+
 #[derive(Default)]
 pub struct Monitors {
+    /// The start is over: the main window has taken the place of the splash window.
+    opened: Cell<bool>,
     views: RefCell<Vec<MonitorView>>,
     active: RefCell<Option<MonitorId>>,
     /// The monitor shown last time (from the settings); chosen again if it connects.
@@ -74,7 +90,7 @@ fn view_index(a: &App, id: &MonitorId) -> usize {
     if let Some(index) = views.iter().position(|view| &view.id == id) {
         return index;
     }
-    views.push(MonitorView { id: id.clone(), info: None, settings: HashMap::new(), failed: false, error: None });
+    views.push(MonitorView { id: id.clone(), info: None, settings: HashMap::new(), failed: false, silent: false, error: None });
     views.len() - 1
 }
 
@@ -94,7 +110,7 @@ fn list_entry(a: &App, view: &MonitorView) -> String {
     let mut text = display_name(a, &view.id);
     if view.error.as_deref() == Some("disconnected") {
         text.push_str(&format!(" · {}", tr(&lang, "monitor_disconnected")));
-    } else if view.failed || view.error.is_some() {
+    } else if view.failed || view.silent || view.error.is_some() {
         text.push_str(&format!(" · {}", tr(&lang, "monitor_offline")));
     } else if view.info.is_none() {
         text.push_str(&format!(" · {}", tr(&lang, "monitor_connecting")));
@@ -170,14 +186,78 @@ fn activate(a: &Rc<App>, id: &MonitorId, first: bool, splash: Option<&adw::Windo
     crate::refresh_system_display(a);
     crate::sync_state(a);
     refresh_list(a);
-    if first {
-        if let Some(splash) = splash {
-            splash.close();
-        }
-        if !a.cfg.borrow().start_minimized {
-            a.ui.window.present();
+    show_answering(a);
+    if let Some(splash) = splash {
+        open_window(a, splash);
+    }
+}
+
+/// The start is over: the splash window closes and the main window opens (unless the app starts in the tray). Only
+/// once, so that a monitor that connects later does not bring up a window the user has closed.
+fn open_window(a: &Rc<App>, splash: &adw::Window) {
+    if a.monitors.opened.replace(true) {
+        return;
+    }
+    splash.close();
+    if !a.cfg.borrow().start_minimized {
+        a.ui.window.present();
+    }
+}
+
+/// The banner and the greyed-out pages while the shown monitor does not answer, or there is none to show.
+fn show_answering(a: &Rc<App>) {
+    let answers = {
+        let views = a.monitors.views.borrow();
+        let active = a.monitors.active.borrow();
+        active.as_ref().is_some_and(|id| views.iter().any(|view| &view.id == id && view.answers()))
+    };
+    let banner: adw::Banner = a.ui.get("monitor_banner");
+    if banner.is_revealed() == answers {
+        log!("[UI] banner \"the monitor does not answer\": {}", if answers { "hidden" } else { "shown" });
+        banner.set_revealed(!answers);
+    }
+    a.ui.get::<gtk4::Widget>("stack").set_sensitive(answers);
+}
+
+/// While no monitor is shown: shows one that answers, or, once all of them have been tried, the window with the banner.
+fn show_another_or_wait(a: &Rc<App>, splash: &adw::Window) {
+    if a.monitors.active.borrow().is_some() {
+        return;
+    }
+    let (other, all_tried) = {
+        let views = a.monitors.views.borrow();
+        let other = views.iter().find(|view| view.answers() && wants_to_be_shown(a, &view.id)).map(|view| view.id.clone());
+        (other, views.iter().all(MonitorView::tried))
+    };
+    match other {
+        Some(other) => activate(a, &other, true, Some(splash)),
+        None => {
+            if all_tried || a.monitors.opened.get() {
+                show_answering(a);
+            }
+            if all_tried {
+                a.ui.get::<gtk4::Label>("ov_monitor_subtitle").set_label(&tr(&a.lang(), "monitor_offline"));
+                open_window(a, splash);
+            }
         }
     }
+}
+
+/// Notes that the monitor does not answer (see `UiCmd::Silent`).
+fn mark_silent(a: &Rc<App>, id: &MonitorId) {
+    let index = view_index(a, id);
+    {
+        let mut views = a.monitors.views.borrow_mut();
+        views[index].silent = true;
+        views[index].error = None;
+    }
+    if is_active(a, id) {
+        a.ui.get::<gtk4::Label>("ov_monitor_subtitle").set_label(&tr(&a.lang(), "monitor_offline"));
+        // Nothing is being read any more.
+        crate::finish_profile_load(a);
+        show_answering(a);
+    }
+    refresh_list(a);
 }
 
 /// Handles one event of a session.
@@ -202,7 +282,7 @@ pub fn handle_event(a: &Rc<App>, event: SessionEvent, splash: &(adw::Window, gtk
                     .views
                     .borrow()
                     .iter()
-                    .find(|view| view.info.is_some() && view.error.is_none())
+                    .find(|view| view.answers())
                     .map(|view| view.id.clone());
                 match fallback {
                     Some(other) => activate(a, &other, false, None),
@@ -213,6 +293,13 @@ pub fn handle_event(a: &Rc<App>, event: SessionEvent, splash: &(adw::Window, gtk
                 }
             }
             refresh_list(a);
+            show_another_or_wait(a, splash_window);
+        }
+        // A late report of a session that has ended (Windows lists the monitors first; Linux has a single one).
+        UiCmd::Silent if cfg!(windows) && !is_known(a, &id) => {}
+        UiCmd::Silent => {
+            mark_silent(a, &id);
+            show_another_or_wait(a, splash_window);
         }
         UiCmd::MonitorFound(info) => {
             let index = view_index(a, &id);
@@ -222,13 +309,15 @@ pub fn handle_event(a: &Rc<App>, event: SessionEvent, splash: &(adw::Window, gtk
                 view.settings.extend(info.settings.clone());
                 view.info = Some(info);
                 view.failed = false;
+                view.silent = false;
                 view.error = None;
             }
             if a.monitors.active.borrow().is_none() && wants_to_be_shown(a, &id) {
                 activate(a, &id, true, Some(splash_window));
             } else if is_active(a, &id) {
-                // The shown monitor came back (cable, sleep): show its fresh state.
+                // The shown monitor came back (cable, sleep, another input): show its fresh state.
                 activate(a, &id, false, None);
+                crate::finish_profile_load(a);
             } else {
                 refresh_list(a);
             }
@@ -261,6 +350,9 @@ pub fn handle_event(a: &Rc<App>, event: SessionEvent, splash: &(adw::Window, gtk
                 } else {
                     subtitle.set_label(&tr(&a.lang(), "monitor_disconnected"));
                 }
+                show_answering(a);
+            } else {
+                show_another_or_wait(a, splash_window);
             }
         }
         UiCmd::ProfileLoaded => {
@@ -379,7 +471,7 @@ fn wants_to_be_shown(a: &App, id: &MonitorId) -> bool {
             let views = a.monitors.views.borrow();
             id.cache_key() == key
                 || !views.iter().any(|view| view.id.cache_key() == key)
-                || views.iter().any(|view| view.id.cache_key() == key && view.failed)
+                || views.iter().any(|view| view.id.cache_key() == key && view.tried())
         }
     }
 }
@@ -729,6 +821,9 @@ fn identify(a: &Rc<App>) {
 pub fn selftest(a: &Rc<App>, app: &adw::Application) {
     let a = a.clone();
     let app = app.clone();
+    if std::env::var_os("TITAN_FAKE_SILENT").is_some() {
+        return selftest_silent_start(a, app);
+    }
     glib::timeout_add_local_once(Duration::from_millis(2500), move || {
         let check = |name: &str, ok: bool| log!("[SELFTEST] {name}: {}", if ok { "ok" } else { "FAILED" });
         let views = a.monitors.views.borrow().len();
@@ -780,6 +875,20 @@ pub fn selftest(a: &Rc<App>, app: &adw::Application) {
                 check("chosen HDR goes to the system", a2.hdr_sync.get() == requests + 1);
                 a2.bindings.local_change(monitor::VCP_HDR, monitor::HDR_VALUES[0]);
             }
+            // The shown monitor goes silent: banner and greyed-out pages, until another one is shown.
+            let page: gtk4::Widget = a2.ui.get("stack");
+            let banner: adw::Banner = a2.ui.get("monitor_banner");
+            check("no banner while the monitor answers", !banner.is_revealed() && page.is_sensitive());
+            if let Some(id) = a2.monitors.active() {
+                mark_silent(&a2, &id);
+                check("banner for a silent monitor", banner.is_revealed() && !page.is_sensitive());
+                if let Some(first) = &first {
+                    activate(&a2, first, false, None);
+                    check("no banner for the other monitor", !banner.is_revealed() && page.is_sensitive());
+                }
+                activate(&a2, &id, false, None);
+                check("banner again for the silent one", banner.is_revealed() && !page.is_sensitive());
+            }
             // Alias.
             if let Some(id) = a2.monitors.active() {
                 a2.cfg.borrow_mut().monitor_aliases.insert(id.cache_key(), "Prawy".into());
@@ -803,6 +912,25 @@ pub fn selftest(a: &Rc<App>, app: &adw::Application) {
                 log!("[SELFTEST] finished");
                 app3.quit();
             });
+        });
+    });
+}
+
+/// [`selftest`] with `TITAN_FAKE_SILENT`: no monitor answers at the start; the window must open and wait for one.
+#[cfg(debug_assertions)]
+fn selftest_silent_start(a: Rc<App>, app: adw::Application) {
+    let check = |name: &str, ok: bool| log!("[SELFTEST] {name}: {}", if ok { "ok" } else { "FAILED" });
+    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+        let page: gtk4::Widget = a.ui.get("stack");
+        let banner: adw::Banner = a.ui.get("monitor_banner");
+        check("the window opened without a monitor", a.monitors.opened.get() && a.monitors.active().is_none());
+        check("the banner is shown", banner.is_revealed() && !page.is_sensitive());
+        // Longer than the 3 s after which the app used to quit.
+        glib::timeout_add_local_once(Duration::from_millis(3500), move || {
+            check("the monitor is shown once it answers", a.monitors.active().is_some());
+            check("the banner is gone", !banner.is_revealed() && page.is_sensitive());
+            log!("[SELFTEST] finished");
+            app.quit();
         });
     });
 }

@@ -241,6 +241,11 @@ impl VcpTransport for WinDxva2 {
         if current > 0xFFFF || maximum > 0xFFFF {
             return Err(FrameError::Garbage);
         }
+        // With some drivers a reply that never came is a "successful" read of zeros; no register of the monitor
+        // answers 0000/0000 (none did in the scans of all codes).
+        if current == 0 && maximum == 0 {
+            return Err(FrameError::Null);
+        }
         Ok(VcpReply { maximum: maximum as u16, current: current as u16 })
     }
 

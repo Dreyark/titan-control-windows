@@ -442,6 +442,10 @@ fn build_application(app: &adw::Application) {
             if let Ok(mut state) = a2.tray_window_visible.lock() {
                 *state = window.is_visible();
             }
+            // The window is opened while the monitor does not answer: look for it right away.
+            if window.is_visible() && a2.ui.get::<adw::Banner>("monitor_banner").is_revealed() {
+                let _ = a2.tx().send(WorkerCmd::RefreshAll);
+            }
             a2.refresh_tray();
         });
     }

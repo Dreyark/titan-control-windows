@@ -135,6 +135,95 @@ pub(super) struct Worker {
     mode_poll: u32,
 }
 
+/// Why [`Worker::run`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunEnd {
+    /// The session is over (its command channel was closed).
+    Closed,
+    /// The monitor stopped answering (see [`MsiDdc::is_silent`]).
+    Silent,
+}
+
+/// Outcome of one attempt of [`serve`] to connect.
+pub(super) enum Attempt {
+    /// The connection, the monitor info and whether the profile table was read.
+    Connected(Box<(MsiDdc, MonitorInfo, bool)>),
+    /// The monitor is there but does not answer.
+    Silent,
+    /// The display is not there any more, or another monitor has taken its place.
+    Lost,
+}
+
+/// Waits between the checks of a silent monitor (the last one repeats).
+pub(super) const PROBE_STEPS: [Duration; 5] = [
+    Duration::from_secs(3),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(30),
+];
+
+/// Serves one monitor until its session ends: a worker while the monitor answers, rare and cheap checks while it does
+/// not (it shows another input, or sleeps). `connect(quick)` makes one attempt; `quick` asks for a cheap check first.
+pub(super) fn serve(
+    cache_key: &str,
+    worker_rx: &mpsc::Receiver<WorkerCmd>,
+    ui_tx: &async_channel::Sender<UiCmd>,
+    probe_steps: &[Duration],
+    mut connect: impl FnMut(bool) -> Attempt,
+) {
+    let mut dyds_with_adaptive_sync = false;
+    let mut waiting = false;
+    let mut step = 0;
+    loop {
+        match connect(waiting) {
+            Attempt::Connected(connection) => {
+                let (ddc, info, table_read) = *connection;
+                if waiting {
+                    log!("[DDC] monitor={cache_key} answers again");
+                }
+                let _ = ui_tx.send_blocking(UiCmd::MonitorFound(info));
+                let mut worker = Worker::new(ddc, cache_key.to_string(), ui_tx.clone(), table_read);
+                worker.dyds_with_adaptive_sync = dyds_with_adaptive_sync;
+                if worker.run(worker_rx) == RunEnd::Closed {
+                    return;
+                }
+                dyds_with_adaptive_sync = worker.dyds_with_adaptive_sync;
+                waiting = false;
+                step = 0;
+            }
+            Attempt::Silent => {}
+            Attempt::Lost => {
+                let _ = ui_tx.send_blocking(UiCmd::Responding(false));
+                return;
+            }
+        }
+        if !waiting {
+            waiting = true;
+            log!("[DDC] monitor={cache_key} does not answer (another input?): waiting for it");
+            let _ = ui_tx.send_blocking(UiCmd::Silent);
+        }
+        let deadline = Instant::now() + probe_steps[step.min(probe_steps.len() - 1)];
+        step += 1;
+        loop {
+            match worker_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                // The refresh button, or the window was opened: look now, and often again.
+                Ok(WorkerCmd::RefreshAll) => {
+                    step = 0;
+                    break;
+                }
+                Ok(WorkerCmd::DydsWithAdaptiveSync(allowed)) => dyds_with_adaptive_sync = allowed,
+                Ok(WorkerCmd::Set(code, value)) => {
+                    log!("[DDC] monitor={cache_key} VCP 0x{code:02X} = {value} dropped: the monitor does not answer");
+                }
+                Ok(WorkerCmd::ReadUsageTime | WorkerCmd::SelectMonitor(_)) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
 impl Worker {
     pub(super) fn new(
         ddc: MsiDdc,
@@ -158,8 +247,11 @@ impl Worker {
         worker
     }
 
-    pub(super) fn run(&mut self, worker_rx: &mpsc::Receiver<WorkerCmd>) {
+    pub(super) fn run(&mut self, worker_rx: &mpsc::Receiver<WorkerCmd>) -> RunEnd {
         loop {
+            if self.ddc.is_silent() {
+                return RunEnd::Silent;
+            }
             // Wait for a command until the next task is due (or the next OSD check when there is no task).
             let now = Instant::now();
             let wake = self
@@ -177,7 +269,7 @@ impl Worker {
                     }
                     self.handle_batch(batch);
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return RunEnd::Closed,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Some(task) = self.take_due_task() {
                         self.run_task(task);
@@ -405,6 +497,9 @@ impl Worker {
     pub(super) fn read_keys(&mut self, keys: Vec<u8>) {
         let mut settings = HashMap::new();
         for key in keys {
+            if self.ddc.is_silent() {
+                break;
+            }
             // Replies are validated (header, checksum, code), so every value read is real.
             if let Some(value) = read_vcp(&mut self.ddc, key) {
                 settings.insert(key, value);
