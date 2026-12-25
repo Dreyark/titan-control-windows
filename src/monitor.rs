@@ -1108,6 +1108,7 @@ fn open_ddc(path: &str) -> io::Result<MsiDdc> {
     let transport = crate::platform::windows::open_transport(path)?;
     // One lock for the whole bus: exchanges of different monitors never interleave.
     let mut ddc = MsiDdc::new(Box::new(transport::BusLocked::new(transport, transport::global_bus())));
+    ddc.set_table_reads(false);
     if WRITE_LEVELS_ENABLED {
         // Writes follow the level chosen in the window (0 = read-only at every start), and never the advanced
         // write level (resets and the like).
@@ -1182,8 +1183,9 @@ fn try_connect(
             settings.extend(table.settings());
             true
         }
-        Ok(ActiveProfile::Default(scene_id)) => {
-            log!("[DDC] Active profile 0x{scene_id:02X} (Default): settings are read one by one");
+        Ok(ActiveProfile::OneByOne(scene_id)) => {
+            let variant = if is_custom_profile(scene_id) { "Custom" } else { "Default" };
+            log!("[DDC] Active profile 0x{scene_id:02X} ({variant}): settings are read one by one");
             settings.insert(VCP_MODE, scene_id as u16);
             false
         }
@@ -1809,8 +1811,8 @@ pub(crate) mod tests {
             let started = Instant::now();
             let table = match ddc.read_active_profile(TABLE_CONFIRMATIONS).expect("table read") {
                 ActiveProfile::Custom(table) => table,
-                ActiveProfile::Default(scene_id) => {
-                    println!("profile 0x{scene_id:02X} is a Default profile: no table, switch to a Custom one");
+                ActiveProfile::OneByOne(scene_id) => {
+                    println!("profile 0x{scene_id:02X}: no table (a Default profile, or Windows, where it is not read)");
                     return;
                 }
             };

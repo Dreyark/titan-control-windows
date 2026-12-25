@@ -39,6 +39,8 @@ pub struct MockMonitor {
     pub garbage_every_nth_get: Option<u32>,
     /// The monitor shows another input: it answers nothing and ignores writes.
     pub silent: bool,
+    /// Entering the table stream switches the monitor to profile 1, as seen with Dxva2.
+    pub table_read_resets_profile: bool,
 }
 
 impl MockMonitor {
@@ -68,6 +70,7 @@ impl MockMonitor {
             busy_every_nth_get: None,
             garbage_every_nth_get: None,
             silent: false,
+            table_read_resets_profile: false,
         }
     }
 
@@ -124,6 +127,9 @@ impl MockMonitor {
         match self.stream {
             Stream::WaitProfile(profile) if code == profile && profile % 2 == 0 => {
                 self.stream = Stream::Chunk(1);
+                if self.table_read_resets_profile {
+                    self.profile = 1;
+                }
                 return Ok(self.chunk(0));
             }
             Stream::Chunk(index) if code == VCP_FIRMWARE => {
@@ -262,8 +268,23 @@ fn reads_the_profile_table_from_the_mock() {
             assert_eq!(settings[&VCP_BRIGHTNESS], 90);
             assert_eq!(settings[&VCP_CONTRAST], 50);
         }
-        ActiveProfile::Default(_) => panic!("profile 2 is a Custom profile"),
+        ActiveProfile::OneByOne(_) => panic!("profile 2 is a Custom profile"),
     }
+}
+
+#[test]
+fn a_custom_profile_is_kept_when_the_table_is_not_read() {
+    let (state, mut ddc) = mock(2);
+    state.lock().unwrap().table_read_resets_profile = true;
+    ddc.set_table_reads(false);
+    for _ in 0..2 {
+        assert!(matches!(ddc.read_active_profile(TABLE_CONFIRMATIONS), Ok(ActiveProfile::OneByOne(2))));
+    }
+    assert_eq!(state.lock().unwrap().profile, 2, "reading must not change the picture mode");
+    // What happened before: the table read itself switched the monitor to Standard (Default).
+    ddc.set_table_reads(true);
+    let _ = ddc.read_active_profile(1);
+    assert_eq!(state.lock().unwrap().profile, 1);
 }
 
 #[test]
@@ -302,6 +323,7 @@ fn serve_mock(
                 return Attempt::Lost;
             }
             let mut ddc = MsiDdc::new(Box::new(MockTransport::new(state.clone())));
+            ddc.set_table_reads(false);
             let answers = if quick { ddc.quick_probe() } else { wake_ddc(&mut ddc) || wake_ddc(&mut ddc) };
             if answers { Attempt::Connected(Box::new((ddc, tests::dummy_info(), false))) } else { Attempt::Silent }
         });

@@ -520,7 +520,7 @@ impl Worker {
                 let _ = self.ui_tx.send_blocking(UiCmd::ProfileLoaded);
                 self.tasks.push_back(Scheduled { task: Task::ConfirmProfile, due: Instant::now() });
             }
-            Ok(ActiveProfile::Default(scene_id)) => {
+            Ok(ActiveProfile::OneByOne(scene_id)) => {
                 self.store(HashMap::from([(VCP_MODE, scene_id as u16)]));
                 self.read_profile_settings(PROFILE_SETTING_KEYS);
             }

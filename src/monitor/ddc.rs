@@ -69,6 +69,8 @@ pub struct MsiDdc {
     gone: bool,
     /// Requests in a row that got no valid reply (see [`MsiDdc::is_silent`]).
     unanswered: u32,
+    /// Custom profiles are read from the profile table (see [`MsiDdc::set_table_reads`]).
+    table_reads: bool,
     last_request: Option<Instant>,
     /// Set after a failed exchange: the next operation first waits for the monitor to answer again.
     needs_settle: bool,
@@ -79,8 +81,8 @@ pub struct MsiDdc {
 pub enum ActiveProfile {
     /// Custom profile with its settings table.
     Custom(ProfileTable),
-    /// Default profile (odd code): its settings are read one by one.
-    Default(u8),
+    /// Profile whose settings are read one by one: a Default one (odd code), or any when the table is not read.
+    OneByOne(u8),
 }
 
 pub(super) enum TableRead {
@@ -273,6 +275,7 @@ impl MsiDdc {
             identity_verified: false,
             gone: false,
             unanswered: 0,
+            table_reads: true,
             last_request: None,
             needs_settle: true,
         }
@@ -323,6 +326,13 @@ impl MsiDdc {
     pub fn set_identity_guard(&mut self, guard: IdentityGuard) {
         self.identity_guard = Some(guard);
         self.identity_verified = false;
+    }
+
+    /// `false` = never read the profile table: a Custom profile is read one setting at a time, like a Default one. On
+    /// Windows (Dxva2) entering the table stream makes the monitor go back to profile 1 (Standard, Default), so
+    /// reading a Custom profile would switch it off.
+    pub fn set_table_reads(&mut self, table_reads: bool) {
+        self.table_reads = table_reads;
     }
 
     /// Call after a reconnect: the next write checks the identity again.
@@ -568,6 +578,14 @@ impl MsiDdc {
     /// `TABLE_CONFIRMATIONS` identical reads. The profile is the one the monitor reports in the GET 0x22 reply
     /// of the table sequence.
     pub fn read_active_profile(&mut self, confirmations: usize) -> io::Result<ActiveProfile> {
+        if !self.table_reads {
+            let mode = self.get_vcp(VCP_MODE)?;
+            return u8::try_from(mode)
+                .ok()
+                .filter(|id| (1..=30).contains(id))
+                .map(ActiveProfile::OneByOne)
+                .ok_or_else(|| io::Error::other(format!("VCP 0x22: unknown profile {mode}")));
+        }
         let deadline = Instant::now() + TABLE_BUDGET;
         let mut previous: Option<(u8, [u8; PROFILE_TABLE_CHUNKS * 4])> = None;
         let mut matches = 1;
@@ -580,7 +598,7 @@ impl MsiDdc {
             }
             attempts += 1;
             match self.read_profile_table_once() {
-                Ok(TableRead::Default(scene_id)) => return Ok(ActiveProfile::Default(scene_id)),
+                Ok(TableRead::Default(scene_id)) => return Ok(ActiveProfile::OneByOne(scene_id)),
                 Ok(TableRead::Table(scene_id, data)) if confirmations <= 1 || previous == Some((scene_id, data)) => {
                     matches += 1;
                     if matches >= confirmations {
